@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         مشغل محاضرات مستر رضا الفاروق
 // @namespace    https://samaankapeel.github.io/userscripts/
-// @version      1.3.0
-// @description  شريط تحكم عايم + كيبورد + ملء الشاشة بـ F + وضع مخفي بـ H + استكمال من آخر مكان على منصة mrredaelfarouk.com
+// @version      1.4.0
+// @description  شريط تحكم عايم + كيبورد + ملء الشاشة بـ F + وضع مخفي بـ H + شكل داكن للمنصة بـ T + استكمال من آخر مكان على منصة mrredaelfarouk.com
 // @author       samaankapeel
 // @match        *://*/*
 // @run-at       document-start
@@ -36,6 +36,9 @@
   var RESUME_MIN = 8;         // don't offer resume before 8s in
   var RESUME_TAIL = 20;       // don't offer resume near the end
   var HIDE_KEY = 'mrfe:hidden'; // localStorage flag: 1 = the bar is completely hidden
+  var THEME_KEY = 'mrfe:theme'; // localStorage flag: '0' = the site's own look, anything else = the dark restyle
+  var ON_SITE = SITE.test(location.hostname);                                 // this document is a platform page
+  var THEME_OFF_PAGE = /^\/(login|register)(\/|$)/i.test(location.pathname); // never restyle the sign-in screens
 
   var state = {
     video: null,
@@ -44,6 +47,7 @@
     speedIdx: 1,
     collapsed: false,
     hidden: false,        // H: nothing of ours is drawn at all
+    themeOn: true,        // T: dark restyle of the platform (default on)
     lastSave: 0,
     resumeOffered: false,
     hideTimer: 0
@@ -123,6 +127,56 @@
     }
   }
   function toggleHidden() { setHidden(!state.hidden); }
+
+  /* ---------- dark restyle of the platform (T) ---------- */
+  function themeWanted() {
+    try { return localStorage.getItem(THEME_KEY) !== '0'; } catch (e) { return true; }
+  }
+  function paintTheme() {
+    try {
+      if (state.themeOn && ON_SITE && !THEME_OFF_PAGE) document.documentElement.setAttribute('data-mrfe-theme', 'on');
+      else document.documentElement.removeAttribute('data-mrfe-theme');
+    } catch (e) {}
+    paintThemeBtn();
+  }
+  function paintThemeBtn() {
+    if (!state.themeBtn) return;
+    state.themeBtn.innerHTML = state.themeOn ? ICON.moon : ICON.sun;
+    state.themeBtn.title = state.themeOn ? 'رجّع شكل المنصة الأصلي (T)' : 'شغّل الوضع الداكن (T)';
+    state.themeBtn.setAttribute('aria-label', state.themeBtn.title);
+    state.themeBtn.classList.toggle('mrfe-theme-on', !!state.themeOn);
+  }
+  function broadcastTheme() {
+    var fr = document.querySelectorAll('iframe');
+    for (var i = 0; i < fr.length; i++) {
+      try { if (fr[i].contentWindow) fr[i].contentWindow.postMessage({ mrfe: 'theme-state', on: !!state.themeOn }, '*'); } catch (e) {}
+    }
+  }
+  function setTheme(on) {
+    state.themeOn = !!on;
+    try { localStorage.setItem(THEME_KEY, state.themeOn ? '1' : '0'); } catch (e) {}
+    paintTheme();
+    broadcastTheme();
+    flash(state.themeOn ? 'الوضع الداكن' : 'شكل المنصة الأصلي');
+  }
+  // the bar lives inside the player frame, so T there asks the page itself
+  function requestThemeToggle() {
+    if (window.top !== window) {
+      try { window.top.postMessage({ mrfe: 'theme-toggle' }, '*'); } catch (e) {}
+      return;
+    }
+    setTheme(!state.themeOn);
+  }
+  function onThemeMessage(ev) {
+    var d = ev && ev.data;
+    if (!d || typeof d !== 'object' || !d.mrfe) return;
+    if (d.mrfe === 'theme-toggle') {
+      if (ON_SITE && window.top === window) setTheme(!state.themeOn);
+      return;
+    }
+    if (d.mrfe === 'theme-state') { state.themeOn = !!d.on; paintThemeBtn(); return; }
+    if (d.mrfe === 'theme-query' && ON_SITE && window.top === window) broadcastTheme();
+  }
 
   /* ---------- finding the player ---------- */
   function areaOf(el) {
@@ -366,6 +420,8 @@
     pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>',
     full: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5v2H6v3H4zm16 0h-2V6h-3V4h5v5zM4 15h2v3h3v2H4v-5zm14 3v-3h2v5h-5v-2h3z"/></svg>',
     exitFull: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg>',
+    moon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.3 3a9 9 0 1 0 8.7 11.3 7.2 7.2 0 0 1-8.7-11.3z"/></svg>',
+    sun: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0-5a1 1 0 0 1 1 1v2h-2V3a1 1 0 0 1 1-1zm0 17a1 1 0 0 1 1 1v2h-2v-2a1 1 0 0 1 1-1zM2 11h3v2H2zm17 0h3v2h-3zM4.2 5.6l1.4-1.4 2.1 2.1-1.4 1.4zm12.1 12.1 1.4-1.4 2.1 2.1-1.4 1.4zM5.6 19.8l-1.4-1.4 2.1-2.1 1.4 1.4zM17.7 7.7l-1.4-1.4 2.1-2.1 1.4 1.4z"/></svg>',
     grip: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h2v2H9zm4 0h2v2h-2zM9 11h2v2H9zm4 0h2v2h-2zM9 16h2v2H9zm4 0h2v2h-2z"/></svg>'
   };
 
@@ -387,8 +443,10 @@
     var full = mkBtn(ICON.full, 'ملء الشاشة (F)', toggleFullscreen, 'mrfe-fs-btn');
     full.innerHTML = ICON.full;
 
+    var thm = mkBtn(ICON.moon, 'الوضع الداكن (T)', requestThemeToggle, 'mrfe-theme-btn');
+    thm.innerHTML = ICON.moon;
     var min = mkBtn('–', 'تصغير الشريط', function () { setCollapsed(true); }, 'mrfe-min-btn');
-    [play, back, fwd, spd, full, min].forEach(function (b) { row.appendChild(b); });
+    [play, back, fwd, spd, full, thm, min].forEach(function (b) { row.appendChild(b); });
     var flashEl = el('div', 'mrfe-flash');
     bar.appendChild(grip);
     bar.appendChild(row);
@@ -397,11 +455,13 @@
     state.playBtn = play;
     state.speedBtn = spd;
     state.fullBtn = full;
+    state.themeBtn = thm;
     state.flashEl = flashEl;
     makeDraggable(bar, grip);
     restoreBarPos(bar);
     attachBar(bar);
     syncFsBtn();
+    paintThemeBtn();
     return bar;
   }
 
@@ -569,6 +629,14 @@
       return;
     }
 
+    if ((k === 't' || k === 'T') && (ON_SITE || window.top !== window)) {
+      requestThemeToggle();
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      e.stopPropagation();
+      return;
+    }
+
     if (!state.video && !state.embed) return;
 
     if (k === ' ' || k === 'Spacebar' || code === 'Space') togglePlay();
@@ -627,6 +695,53 @@
       '.mrfe-bar.mrfe-off{display:none!important}',
       '.mrfe-fs-btn.mrfe-fs-on{background:rgba(46,204,113,.35)!important;border-color:rgba(46,204,113,.6)!important}',
       '.mrfe-hidden .mrfe-bar,.mrfe-hidden .mrfe-resume,.mrfe-hidden .mrfe-hint{display:none!important}',
+      '.mrfe-theme-btn.mrfe-theme-on{background:rgba(14,165,233,.28)!important;border-color:rgba(14,165,233,.55)!important}',
+      'html[data-mrfe-theme="on"]{--bg:#0b1220!important;--bg-alt:#101a2c!important;--bg-soft:#0f1729!important;--bg-white:#121c2e!important;--bg-body:#0b1220!important;--border:#243049!important;--text:#e8eefc!important;--text-soft:#a8b6d1!important;--color-1:#a8b6d1!important;--brand:#0ea5e9!important;--brand-hover:#38bdf8!important;--brand-dark:#0b3b5a!important;--brand-mid:#0e7490!important;--brand-mid2:#0b3b5a!important;--brand-mid3:#082433!important;--brand-darker:#082433!important;--gold:#22c55e!important;--header-bg:#15803d!important;--header-shadow:rgba(0,0,0,.45)!important;--card-shadow:rgba(0,0,0,.35)!important;--card-shadow-hover:rgba(0,0,0,.55)!important;--badge-brand-bg:#0e2a3d!important;--badge-brand-text:#7dd3fc!important;--badge-gold-bg:#123524!important;--badge-gold-text:#86efac!important;background:#0b1220!important;color-scheme:dark}',
+      'html[data-mrfe-theme="on"] body{background:#0b1220!important;color:#e8eefc!important}',
+      'html[data-mrfe-theme="on"] header{background:linear-gradient(180deg,#16a34a,#15803d)!important;border-bottom:1px solid #0f6a30!important;box-shadow:0 2px 18px rgba(0,0,0,.45)!important}',
+      'html[data-mrfe-theme="on"] header a,html[data-mrfe-theme="on"] header span,html[data-mrfe-theme="on"] header p,html[data-mrfe-theme="on"] header button,html[data-mrfe-theme="on"] header svg{color:#fff!important;fill:#fff!important}',
+      'html[data-mrfe-theme="on"] .main-con-lecture-header{background:linear-gradient(180deg,#16a34a,#15803d)!important;border-bottom:1px solid #0f6a30!important;border-radius:0 0 14px 14px!important;box-shadow:0 4px 18px rgba(0,0,0,.4)!important}',
+      'html[data-mrfe-theme="on"] .main-con-lecture-header a,html[data-mrfe-theme="on"] .main-con-lecture-header p,html[data-mrfe-theme="on"] .main-con-lecture-header span,html[data-mrfe-theme="on"] .main-con-lecture-header svg{color:#fff!important;fill:#fff!important}',
+      'html[data-mrfe-theme="on"] .main-con-switch-btn-theme,html[data-mrfe-theme="on"] .main-con-log-out-lec-icon,html[data-mrfe-theme="on"] .main-con-side-bar-lec-icon{background:rgba(255,255,255,.16)!important;border-radius:10px!important}',
+      'html[data-mrfe-theme="on"] .main-con-side-bar-lec-ins{background:#0d1524!important;border-inline-end:1px solid #1e2a42!important}',
+      'html[data-mrfe-theme="on"] .main-con-header-lec-side{color:#9fb0cc!important;background:transparent!important}',
+      'html[data-mrfe-theme="on"] .main-con-lectures-info-list{background:#0e1626!important;border:1px solid #243049!important;border-radius:14px!important;padding:6px!important;gap:6px!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-lectures-info{color:#a8b6d1!important;border-radius:10px!important;padding:8px 14px!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-lectures-info.active{background:linear-gradient(90deg,#0284c7,#2563eb)!important;color:#fff!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-lectures-info.active a,html[data-mrfe-theme="on"] .main-con-one-lectures-info.active span{color:#fff!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-lec-content-ins-side{display:flex!important;align-items:center!important;gap:10px!important;background:#121c2e!important;border:1px solid #243049!important;border-radius:12px!important;padding:10px 12px!important;margin:0 0 8px!important;color:#e8eefc!important;cursor:pointer!important;transition:background .15s,border-color .15s!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-lec-content-ins-side:hover{background:#17243a!important;border-color:#2b7fd0!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-lec-content-ins-side.active{background:linear-gradient(90deg,#0284c7,#2563eb)!important;border-color:#38bdf8!important;box-shadow:0 8px 22px rgba(14,165,233,.35)!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-lec-content-ins-side i{color:#38bdf8!important;font-size:15px!important;flex:0 0 auto!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-lec-content-ins-side p{margin:0!important;color:inherit!important;font-size:13.5px!important;line-height:1.45!important;flex:1 1 auto!important;min-width:0!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-lec-content-ins-side.active i,html[data-mrfe-theme="on"] .main-con-one-lec-content-ins-side.active p{color:#fff!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-lec-content-ins-side::after,html[data-mrfe-theme="on"] .main-con-one-curclim .curclim-body::after{flex:0 0 auto!important;margin-inline-start:auto!important;font-size:11px!important;font-weight:700!important;padding:5px 9px!important;border-radius:8px!important;white-space:nowrap!important;color:#eaf8ff!important;background:#0e7490!important;font-family:inherit!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-lec-content-ins-side:has(.flaticon-video-marketing)::after,html[data-mrfe-theme="on"] .main-con-one-curclim:has(.flaticon-video-marketing) .curclim-body::after{content:"مشاهدة"!important;background:#0891b2!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-lec-content-ins-side:has(.flaticon-file-1)::after,html[data-mrfe-theme="on"] .main-con-one-curclim:has(.flaticon-file-1) .curclim-body::after{content:"فتح الملف"!important;background:#1d4ed8!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-lec-content-ins-side:has(.flaticon-test-3)::after,html[data-mrfe-theme="on"] .main-con-one-curclim:has(.flaticon-test-3) .curclim-body::after{content:"فتح الواجب"!important;background:#db2777!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-lec-content-ins-side.active::after{background:rgba(255,255,255,.22)!important;color:#fff!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-curclim{display:flex!important;align-items:center!important;gap:10px!important;background:#121c2e!important;border:1px solid #243049!important;border-radius:12px!important;padding:10px 12px!important;margin-bottom:8px!important;color:#e8eefc!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-curclim:hover{background:#17243a!important;border-color:#2b7fd0!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-curclim>span{flex:0 0 auto!important;width:26px!important;height:26px!important;border-radius:50%!important;background:#1d4ed8!important;color:#fff!important;display:flex!important;align-items:center!important;justify-content:center!important;font-size:12px!important;font-weight:700!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-curclim .curclim-body{display:flex!important;align-items:center!important;gap:10px!important;flex:1 1 auto!important;min-width:0!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-curclim .curclim-body i{color:#38bdf8!important}',
+      'html[data-mrfe-theme="on"] .main-con-one-curclim .curclim-body p{margin:0!important;color:#e8eefc!important;font-size:13.5px!important}',
+      'html[data-mrfe-theme="on"] .main-con-lecture-nav-link button{border:0!important;border-radius:10px!important;font-weight:700!important;padding:10px 18px!important;background:#0ea5e9!important;color:#062033!important}',
+      'html[data-mrfe-theme="on"] .main-con-lecture-nav-link button.pre{background:#243049!important;color:#e8eefc!important}',
+      'html[data-mrfe-theme="on"] .main-con-lecture-nav-link button span{color:inherit!important}',
+      'html[data-mrfe-theme="on"] .main-con-header-pages{background:linear-gradient(180deg,#16a34a,#15803d)!important;border-bottom:1px solid #0f6a30!important;box-shadow:0 2px 18px rgba(0,0,0,.45)!important;border-radius:14px!important}',
+      'html[data-mrfe-theme="on"] .main-con-header-pages a,html[data-mrfe-theme="on"] .main-con-header-pages p,html[data-mrfe-theme="on"] .main-con-header-pages span,html[data-mrfe-theme="on"] .main-con-header-pages svg,html[data-mrfe-theme="on"] .main-con-header-pages i{color:#fff!important;fill:#fff!important}',
+      'html[data-mrfe-theme="on"] .main-con-links-side-bar a,html[data-mrfe-theme="on"] .main-con-links-side-bar a span,html[data-mrfe-theme="on"] .main-con-links-side-bar a i,html[data-mrfe-theme="on"] .main-con-side-bar-drop-down span,html[data-mrfe-theme="on"] .main-con-side-bar-drop-down i{color:#d7e3f7!important}',
+      'html[data-mrfe-theme="on"] .main-con-links-side-bar a:hover,html[data-mrfe-theme="on"] .main-con-links-side-bar a:hover span{color:#7dd3fc!important}',
+      'html[data-mrfe-theme="on"] .main-con-box-sub-info-user{background:linear-gradient(135deg,#0ea5e9,#2563eb)!important;border-radius:14px!important}',
+      'html[data-mrfe-theme="on"] .main-con-box-sub-info-user *{color:#fff!important}',
+      'html[data-mrfe-theme="on"] .main-con-user-content-side-bar *{color:#e8eefc!important}',
+      'html[data-mrfe-theme="on"] .start-btn{background:linear-gradient(180deg,#0ea5e9,#2563eb)!important;color:#fff!important;border-radius:12px!important;box-shadow:0 6px 18px rgba(14,165,233,.35)!important}',
+      'html[data-mrfe-theme="on"] footer{background:#081b2b!important}',
+      'html[data-mrfe-theme="on"] .main-con-header-lec-side,html[data-mrfe-theme="on"] .main-con-header-lec-side *{color:#9fb0cc!important}',
+      'html[data-mrfe-theme="on"] .content-header{color:#e8eefc!important}',
+      'html[data-mrfe-theme="on"] .main-con-user-box-side-bar{background-image:linear-gradient(135deg,#0d2137,#123b56)!important}',
+      'html[data-mrfe-theme="on"] .main-con-lec-top-lev-head{background:transparent!important}',
       '.mrfe-bar.mrfe-min:hover{opacity:1!important}',
       '.mrfe-hint{position:fixed!important;left:var(--mrfe-x,16px)!important;top:var(--mrfe-y,16px)!important;z-index:2147483002!important;',
       'background:rgba(17,20,28,.92)!important;color:#fff!important;border:1px solid rgba(255,255,255,.2)!important;border-radius:10px!important;',
@@ -758,6 +873,9 @@
     injectCSS();
     state.hidden = isHidden();      // hidden mode survives a reload
     paintHidden();
+    if (ON_SITE && !THEME_OFF_PAGE) { state.themeOn = themeWanted(); paintTheme(); }
+    else if (window.top !== window) { try { window.top.postMessage({ mrfe: 'theme-query' }, '*'); } catch (e) {} }
+    window.addEventListener('message', onThemeMessage, false);
     window.addEventListener('keydown', onKey, true);
     document.addEventListener('fullscreenchange', onFS, true);
     document.addEventListener('webkitfullscreenchange', onFS, true);
@@ -787,7 +905,7 @@
     } catch (e) {}
     setInterval(tick, 1500);
     tick();
-    console.info('[MRFE] v1.3.0 active on', location.hostname + location.pathname, '| frames:', document.querySelectorAll('iframe').length);
+    console.info('[MRFE] v1.4.0 active on', location.hostname + location.pathname, '| frames:', document.querySelectorAll('iframe').length);
   }
 
   // document-start: the DOM may not exist yet, so everything is tolerant of that
