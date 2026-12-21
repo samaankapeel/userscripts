@@ -1,12 +1,11 @@
 // ==UserScript==
 // @name         مشغل محاضرات مستر رضا الفاروق
 // @namespace    https://samaankapeel.github.io/userscripts/
-// @version      1.0.0
+// @version      1.1.0
 // @description  شريط تحكم عايم + كيبورد + استكمال من آخر مكان على منصة mrredaelfarouk.com
 // @author       samaankapeel
-// @match        *://mrredaelfarouk.com/*
-// @match        *://*.mrredaelfarouk.com/*
-// @run-at       document-idle
+// @match        *://*/*
+// @run-at       document-start
 // @grant        none
 // @updateURL    https://samaankapeel.github.io/userscripts/mrreda-player.user.js
 // @downloadURL  https://samaankapeel.github.io/userscripts/mrreda-player.user.js
@@ -15,6 +14,21 @@
 (function () {
   'use strict';
   if (window.__MRFE_PLAYER_V1__) return;
+
+  var SITE = /(^|\.)mrredaelfarouk\.com$/i;
+
+  // Runs on every site so it can reach a cross-origin player frame; it only
+  // activates when this page, an ancestor frame, or the referrer is the platform.
+  function isRelevant() {
+    try { if (SITE.test(location.hostname)) return true; } catch (e) {}
+    try {
+      var anc = location.ancestorOrigins;
+      if (anc) for (var i = 0; i < anc.length; i++) { if (/mrredaelfarouk\.com/i.test(anc[i])) return true; }
+    } catch (e) {}
+    try { if (/mrredaelfarouk\.com/i.test(document.referrer || '')) return true; } catch (e) {}
+    return false;
+  }
+  if (!isRelevant()) return;
   window.__MRFE_PLAYER_V1__ = true;
 
   var SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -49,7 +63,17 @@
     return false;
   }
   function keyFor() {
-    return 'mrfe:pos:' + location.origin + location.pathname;
+    var base = location.origin + location.pathname;
+    try {
+      if (window.top !== window) {
+        var ref = document.referrer || '';
+        if (ref) {
+          var u = new URL(ref);
+          base = u.hostname + u.pathname + '|' + base;
+        }
+      }
+    } catch (e) {}
+    return 'mrfe:pos:' + base;
   }
   function readPos() {
     try {
@@ -77,22 +101,29 @@
     } catch (e) { return 0; }
   }
 
-  // all <video> in a document, including open shadow roots
+  // all <video> under a root, walking open shadow roots recursively
+  function walkVideos(root, out, depth) {
+    if (!root || depth > 8) return out;
+    var list;
+    try { list = root.querySelectorAll('video'); } catch (e) { list = []; }
+    for (var i = 0; i < list.length; i++) out.push(list[i]);
+    var all;
+    try { all = root.querySelectorAll('*'); } catch (e) { all = []; }
+    for (var j = 0; j < all.length && j < 6000; j++) {
+      var sr = null;
+      try { sr = all[j].shadowRoot; } catch (e) {}
+      if (sr) walkVideos(sr, out, depth + 1);
+    }
+    return out;
+  }
+
   function videosIn(doc) {
     var out = [];
     try {
-      var list = doc.querySelectorAll('video');
-      for (var i = 0; i < list.length; i++) out.push(list[i]);
-      if (!out.length && doc.body) {
-        var all = doc.body.querySelectorAll('*');
-        for (var j = 0; j < all.length && j < 4000; j++) {
-          var sr = all[j].shadowRoot;
-          if (sr) {
-            var inner = sr.querySelectorAll('video');
-            for (var k = 0; k < inner.length; k++) out.push(inner[k]);
-          }
-        }
-      }
+      var quick = doc.querySelectorAll('video');
+      for (var i = 0; i < quick.length; i++) out.push(quick[i]);
+      if (out.length) return out;
+      walkVideos(doc, out, 0);
     } catch (e) {}
     return out;
   }
@@ -356,7 +387,8 @@
 
   function attachBar(bar) {
     var fs = document.fullscreenElement || document.webkitFullscreenElement;
-    var host = fs && fs.appendChild ? fs : document.body;
+    var host = (fs && fs.appendChild) ? fs : (document.body || document.documentElement);
+    if (!host) return;
     if (bar.parentElement !== host) host.appendChild(bar);
   }
 
@@ -412,7 +444,8 @@
       box.remove();
     }, 'mrfe-no');
     box.appendChild(txt); box.appendChild(yes); box.appendChild(no);
-    (state.bar && state.bar.parentElement ? state.bar.parentElement : document.body).appendChild(box);
+    var host = (state.bar && state.bar.parentElement) ? state.bar.parentElement : (document.body || document.documentElement);
+    if (host) host.appendChild(box);
     setTimeout(function () { if (box.parentElement) box.remove(); }, 25000);
   }
 
@@ -501,7 +534,7 @@
       '.mrfe-bar.mrfe-min{padding:4px 8px!important;opacity:.55!important}',
       '.mrfe-bar.mrfe-off{display:none!important}',
       '.mrfe-bar.mrfe-min:hover{opacity:1!important}',
-      '.mrfe-resume{position:fixed!important;left:50%!important;transform:translateX(-50%)!important;bottom:86px!important;z-index:2147483001!important;',
+      '.mrfe-resume{position:fixed!important;left:50%!important;transform:translateX(-50%)!important;bottom:112px!important;z-index:2147483001!important;',
       'display:flex!important;align-items:center!important;gap:10px!important;background:rgba(17,20,28,.94)!important;color:#fff!important;',
       'border:1px solid rgba(255,255,255,.18)!important;border-radius:14px!important;padding:10px 14px!important;',
       'font-family:"Segoe UI",Tahoma,Arial,sans-serif!important;direction:rtl!important;box-shadow:0 10px 28px rgba(0,0,0,.5)!important}',
@@ -509,7 +542,14 @@
       '.mrfe-yes{background:#2ecc71!important;color:#08130c!important;font-weight:700!important;font-size:15px!important;min-width:70px!important;height:40px!important}',
       '.mrfe-no{background:rgba(255,255,255,.14)!important;font-size:14px!important;min-width:80px!important;height:40px!important}'
     ].join('');
-    (document.head || document.documentElement).appendChild(css);
+    var host = document.head || document.documentElement;
+    if (!host) { setTimeout(injectCSS, 50); return; }
+    host.appendChild(css);
+  }
+
+  function v0info(v) {
+    try { return (v.tagName + ' ' + Math.round(v.duration || 0) + 's src=' + String(v.currentSrc || v.src || '').slice(0, 90)); }
+    catch (e) { return 'video'; }
   }
 
   /* ---------- main loop ---------- */
@@ -533,6 +573,10 @@
       }
       if (r.owner) {
         buildBar();
+        if (!state.logged) {
+          state.logged = true;
+          console.info('[MRFE] video found:', v0info(r.video));
+        }
         state.bar.classList.remove('mrfe-off');
         attachBar(state.bar);
         syncPlayIcon();
@@ -597,9 +641,21 @@
     } catch (e) {}
     setInterval(tick, 1500);
     tick();
-    console.log('[MRFE] شريط المحاضرات اشتغل');
+    console.info('[MRFE] v1.1 active on', location.hostname + location.pathname, '| frames:', document.querySelectorAll('iframe').length);
   }
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
-  else boot();
+  // document-start: the DOM may not exist yet, so everything is tolerant of that
+  // and the observers pick the player up whenever it mounts.
+  var started = false;
+  function start() { if (started) return; started = true; boot(); }
+  if (document.documentElement) start();
+  else {
+    try {
+      var mo0 = new MutationObserver(function () {
+        if (document.documentElement) { mo0.disconnect(); start(); }
+      });
+      mo0.observe(document, { childList: true, subtree: true });
+    } catch (e) {}
+    setTimeout(start, 300);
+  }
 })();
