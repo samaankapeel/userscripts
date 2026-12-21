@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         مشغل محاضرات مستر رضا الفاروق
 // @namespace    https://samaankapeel.github.io/userscripts/
-// @version      1.2.0
-// @description  شريط تحكم عايم + كيبورد + استكمال من آخر مكان على منصة mrredaelfarouk.com
+// @version      1.3.0
+// @description  شريط تحكم عايم + كيبورد + ملء الشاشة بـ F + وضع مخفي بـ H + استكمال من آخر مكان على منصة mrredaelfarouk.com
 // @author       samaankapeel
 // @match        *://*/*
 // @run-at       document-start
@@ -35,6 +35,7 @@
   var SAVE_EVERY = 4000;      // ms between position saves
   var RESUME_MIN = 8;         // don't offer resume before 8s in
   var RESUME_TAIL = 20;       // don't offer resume near the end
+  var HIDE_KEY = 'mrfe:hidden'; // localStorage flag: 1 = the bar is completely hidden
 
   var state = {
     video: null,
@@ -42,6 +43,7 @@
     bar: null,
     speedIdx: 1,
     collapsed: false,
+    hidden: false,        // H: nothing of ours is drawn at all
     lastSave: 0,
     resumeOffered: false,
     hideTimer: 0
@@ -89,6 +91,38 @@
       localStorage.setItem(keyFor(), JSON.stringify({ t: Math.floor(t), d: Math.floor(d || 0), ts: Date.now() }));
     } catch (e) {}
   }
+
+  /* ---------- hidden mode (H) ---------- */
+  function isHidden() {
+    try { return localStorage.getItem(HIDE_KEY) === '1'; } catch (e) { return false; }
+  }
+  function paintHidden() {
+    try { document.documentElement.classList.toggle('mrfe-hidden', !!state.hidden); } catch (e) {}
+  }
+  function detachBar() {
+    if (state.bar && state.bar.parentElement) state.bar.parentElement.removeChild(state.bar);
+  }
+  function dropPrompt() {
+    var b = document.querySelectorAll('.mrfe-resume, .mrfe-hint');
+    for (var i = 0; i < b.length; i++) if (b[i].parentElement) b[i].parentElement.removeChild(b[i]);
+  }
+  function setHidden(v) {
+    state.hidden = !!v;
+    try { localStorage.setItem(HIDE_KEY, state.hidden ? '1' : '0'); } catch (e) {}
+    paintHidden();
+    if (state.hidden) {
+      detachBar();
+      dropPrompt();
+    } else {
+      if (state.bar) {
+        state.bar.classList.remove('mrfe-off');
+        attachBar(state.bar);
+      }
+      queueTick();
+      flash('الشريط رجع — H يخفيه تاني');
+    }
+  }
+  function toggleHidden() { setHidden(!state.hidden); }
 
   /* ---------- finding the player ---------- */
   function areaOf(el) {
@@ -264,22 +298,48 @@
     var v = state.video;
     if (!v) return null;
     var el = v.parentElement;
-    for (var i = 0; i < 4 && el && el !== document.body; i++) {
+    for (var i = 0; i < 4 && el && el !== document.body && el !== document.documentElement; i++) {
       var r = el.getBoundingClientRect();
       if (r.width > 240 && r.height > 140) return el;
       el = el.parentElement;
     }
+    // no wrapper found: the parent still works as a fullscreen host
+    if (v.parentElement && v.parentElement !== document.documentElement) return v.parentElement;
     return v;
   }
+  function exitFullscreen() {
+    var fn = document.exitFullscreen || document.webkitExitFullscreen || document.mozCancelFullScreen || document.msExitFullscreen;
+    if (!fn) return;
+    try {
+      var p = fn.call(document);
+      if (p && p.catch) p.catch(function () { flash('مقدرتش أخرج من ملء الشاشة'); });
+    } catch (e) {}
+  }
+  function requestFs(node, onFail) {
+    var fn = node && (node.requestFullscreen || node.webkitRequestFullscreen || node.mozRequestFullScreen || node.msRequestFullscreen);
+    if (!fn) { onFail(); return; }
+    var p = null;
+    try { p = fn.call(node); } catch (e) { p = null; }
+    if (p && p.catch) p.catch(onFail);
+  }
   function toggleFullscreen() {
-    if (document.fullscreenElement || document.webkitFullscreenElement) {
-      (document.exitFullscreen || document.webkitExitFullscreen || function () {}).call(document);
+    if (fsEl()) { exitFullscreen(); return; }
+    var v = state.video;
+    if (v && v.webkitDisplayingFullscreen && v.webkitExitFullscreen) {   // iOS Safari
+      try { v.webkitExitFullscreen(); } catch (e) {}
       return;
     }
     var t = state.embed ? state.embed.iframe : fsTarget();
-    if (!t) return;
-    var fn = t.requestFullscreen || t.webkitRequestFullscreen;
-    if (fn) { var p = fn.call(t); if (p && p.catch) p.catch(function () {}); }
+    if (!t) { flash('مفيش فيديو أعملّه ملء الشاشة'); return; }
+    requestFs(t, function () {
+      // the container refused or the browser blocked it: try the video itself
+      var alt = (state.video && state.video !== t) ? state.video : null;
+      if (alt && !alt.requestFullscreen && alt.webkitEnterFullscreen) {  // iOS Safari
+        try { alt.webkitEnterFullscreen(); return; } catch (e) {}
+      }
+      if (alt) requestFs(alt, function () { flash('ملء الشاشة مرفوض من المتصفح'); });
+      else flash('ملء الشاشة مرفوض من المتصفح');
+    });
   }
 
   /* ---------- the bar ---------- */
@@ -305,6 +365,7 @@
     play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>',
     pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>',
     full: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5v2H6v3H4zm16 0h-2V6h-3V4h5v5zM4 15h2v3h3v2H4v-5zm14 3v-3h2v5h-5v-2h3z"/></svg>',
+    exitFull: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg>',
     grip: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h2v2H9zm4 0h2v2h-2zM9 11h2v2H9zm4 0h2v2h-2zM9 16h2v2H9zm4 0h2v2h-2z"/></svg>'
   };
 
@@ -323,7 +384,7 @@
     var back = mkBtn('−10', 'لخلف ١٠ ثواني', function () { seekBy(-10); }, 'mrfe-seek');
     var fwd = mkBtn('+10', 'لقدام ١٠ ثواني', function () { seekBy(10); }, 'mrfe-seek');
     var spd = mkBtn('1×', 'سرعة التشغيل', cycleSpeed, 'mrfe-spd');
-    var full = mkBtn(ICON.full, 'ملء الشاشة (F)', toggleFullscreen);
+    var full = mkBtn(ICON.full, 'ملء الشاشة (F)', toggleFullscreen, 'mrfe-fs-btn');
     full.innerHTML = ICON.full;
 
     var min = mkBtn('–', 'تصغير الشريط', function () { setCollapsed(true); }, 'mrfe-min-btn');
@@ -335,10 +396,12 @@
     state.bar = bar;
     state.playBtn = play;
     state.speedBtn = spd;
+    state.fullBtn = full;
     state.flashEl = flashEl;
     makeDraggable(bar, grip);
     restoreBarPos(bar);
     attachBar(bar);
+    syncFsBtn();
     return bar;
   }
 
@@ -385,9 +448,19 @@
     });
   }
 
+  function fsEl() {
+    return document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement || null;
+  }
+  // a fullscreen element only shows our bar if it can hold child nodes
+  function canHostBar(node) {
+    if (!node || !node.appendChild) return false;
+    var tag = (node.tagName || '').toUpperCase();
+    return tag !== 'VIDEO' && tag !== 'IFRAME' && tag !== 'AUDIO' && tag !== 'IMG';
+  }
   function attachBar(bar) {
-    var fs = document.fullscreenElement || document.webkitFullscreenElement;
-    var host = (fs && fs.appendChild) ? fs : (document.body || document.documentElement);
+    if (!bar || state.hidden) return;
+    var fs = fsEl();
+    var host = (fs && canHostBar(fs)) ? fs : (document.body || document.documentElement);
     if (!host) return;
     if (bar.parentElement !== host) host.appendChild(bar);
   }
@@ -405,11 +478,20 @@
 
   var flashTimer = 0;
   function flash(msg) {
-    if (!state.flashEl) return;
+    if (state.hidden || !state.flashEl) return;
     state.flashEl.textContent = msg;
     state.flashEl.classList.add('mrfe-on');
     clearTimeout(flashTimer);
     flashTimer = setTimeout(function () { state.flashEl.classList.remove('mrfe-on'); }, 900);
+  }
+
+  function syncFsBtn() {
+    if (!state.fullBtn) return;
+    var on = !!fsEl();
+    state.fullBtn.innerHTML = on ? ICON.exitFull : ICON.full;
+    state.fullBtn.title = on ? 'خروج من ملء الشاشة (F)' : 'ملء الشاشة (F)';
+    state.fullBtn.setAttribute('aria-label', state.fullBtn.title);
+    state.fullBtn.classList.toggle('mrfe-fs-on', on);
   }
 
   function syncPlayIcon() {
@@ -423,7 +505,7 @@
   /* ---------- resume prompt ---------- */
   function offerResume() {
     var v = state.video;
-    if (!v || state.resumeOffered) return;
+    if (!v || state.resumeOffered || state.hidden) return;
     var saved = readPos();
     if (!saved || saved.t < RESUME_MIN) return;
     var d = v.duration;
@@ -472,12 +554,22 @@
   function onKey(e) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (isTyping(e.target)) return;
-    if (!state.video && !state.embed) return;
 
     var k = e.key;
     var code = e.code;
     var handled = true;
     var shift = e.shiftKey;
+
+    // H is the way back from hidden mode, so it works with no video and no bar
+    if (k === 'h' || k === 'H') {
+      toggleHidden();
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      e.stopPropagation();
+      return;
+    }
+
+    if (!state.video && !state.embed) return;
 
     if (k === ' ' || k === 'Spacebar' || code === 'Space') togglePlay();
     else if (k === 'ArrowLeft') seekBy(shift ? -30 : -5);
@@ -533,6 +625,8 @@
       '.mrfe-bar.mrfe-min .mrfe-grip{padding:6px 10px!important}',
       '.mrfe-bar.mrfe-min{padding:4px 8px!important;opacity:.55!important}',
       '.mrfe-bar.mrfe-off{display:none!important}',
+      '.mrfe-fs-btn.mrfe-fs-on{background:rgba(46,204,113,.35)!important;border-color:rgba(46,204,113,.6)!important}',
+      '.mrfe-hidden .mrfe-bar,.mrfe-hidden .mrfe-resume,.mrfe-hidden .mrfe-hint{display:none!important}',
       '.mrfe-bar.mrfe-min:hover{opacity:1!important}',
       '.mrfe-hint{position:fixed!important;left:var(--mrfe-x,16px)!important;top:var(--mrfe-y,16px)!important;z-index:2147483002!important;',
       'background:rgba(17,20,28,.92)!important;color:#fff!important;border:1px solid rgba(255,255,255,.2)!important;border-radius:10px!important;',
@@ -559,10 +653,10 @@
   var PLAYER_HOSTS = /(vdocipher|youtube|youtu\.be|vimeo|bunny|mediadelivery|mux\.com|cloudflarestream|jwplayer|wistia|dailymotion|streamtape)/i;
 
   function showHint(frame) {
-    if (state.hintShown || !document.body) return;
+    if (state.hintShown || state.hidden || !document.body) return;
     state.hintShown = true;
     var r = frame.getBoundingClientRect();
-    var pill = el('div', 'mrfe-hint', 'شريط التحكم جوه الفيديو');
+    var pill = el('div', 'mrfe-hint', 'شريط التحكم جوه الفيديو — F ملء الشاشة، H يخفي الشريط');
     pill.setAttribute('dir', 'rtl');
     pill.style.setProperty('--mrfe-x', Math.round(Math.max(8, r.left + 16)) + 'px');
     pill.style.setProperty('--mrfe-y', Math.round(Math.max(8, r.top + 16)) + 'px');
@@ -584,6 +678,20 @@
   function tick() {
     var r = null;
     try { r = resolve(); } catch (e) { r = null; }
+
+    // hidden mode: keep tracking the video (keys still work) but draw nothing
+    if (state.hidden) {
+      detachBar();
+      dropPrompt();
+      if (r && r.kind === 'native') {
+        state.embed = null;
+        if (state.video !== r.video) { state.video = r.video; state.resumeOffered = false; hookVideo(); }
+      } else if (r && r.kind === 'embed') {
+        state.video = null;
+        state.embed = { iframe: r.iframe, adapter: r.adapter };
+      }
+      return;
+    }
 
     if (!r) {
       if (state.bar) state.bar.classList.add('mrfe-off');
@@ -632,7 +740,14 @@
   }
 
   function onFS() {
-    if (state.bar) attachBar(state.bar);
+    syncFsBtn();
+    if (state.hidden || !state.bar) return;
+    attachBar(state.bar);
+    // the viewport just changed size: keep the bar inside it
+    var r = state.bar.getBoundingClientRect();
+    if (r.width && (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight)) {
+      placeBar(state.bar, r.left, r.top);
+    }
   }
 
   function onLeave() {
@@ -641,6 +756,8 @@
 
   function boot() {
     injectCSS();
+    state.hidden = isHidden();      // hidden mode survives a reload
+    paintHidden();
     window.addEventListener('keydown', onKey, true);
     document.addEventListener('fullscreenchange', onFS, true);
     document.addEventListener('webkitfullscreenchange', onFS, true);
@@ -670,7 +787,7 @@
     } catch (e) {}
     setInterval(tick, 1500);
     tick();
-    console.info('[MRFE] v1.1 active on', location.hostname + location.pathname, '| frames:', document.querySelectorAll('iframe').length);
+    console.info('[MRFE] v1.3.0 active on', location.hostname + location.pathname, '| frames:', document.querySelectorAll('iframe').length);
   }
 
   // document-start: the DOM may not exist yet, so everything is tolerant of that
