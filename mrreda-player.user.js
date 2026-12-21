@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         مشغل محاضرات مستر رضا الفاروق
 // @namespace    https://samaankapeel.github.io/userscripts/
-// @version      1.4.0
-// @description  شريط تحكم عايم + كيبورد + ملء الشاشة بـ F + وضع مخفي بـ H + شكل داكن للمنصة بـ T + استكمال من آخر مكان على منصة mrredaelfarouk.com
+// @version      1.5.0
+// @description  شريط تحكم عايم + كيبورد + ملء الشاشة بـ F + وضع مخفي بـ H + شكل داكن للمنصة بـ T + صورة شخصية محلية + شخصية متحركة + قائمة جانبية بتتقفل + استكمال من آخر مكان على منصة mrredaelfarouk.com
 // @author       samaankapeel
 // @match        *://*/*
 // @run-at       document-start
@@ -37,6 +37,8 @@
   var RESUME_TAIL = 20;       // don't offer resume near the end
   var HIDE_KEY = 'mrfe:hidden'; // localStorage flag: 1 = the bar is completely hidden
   var THEME_KEY = 'mrfe:theme'; // localStorage flag: '0' = the site's own look, anything else = the dark restyle
+  var AVATAR_KEY = 'mrfe:avatar'; // localStorage: a small square data URI the user picked from his own disk
+  var NAV_KEY = 'mrfe:nav';       // localStorage: '1' = the right sidebar is collapsed
   var ON_SITE = SITE.test(location.hostname);                                 // this document is a platform page
   var THEME_OFF_PAGE = /^\/(login|register)(\/|$)/i.test(location.pathname); // never restyle the sign-in screens
 
@@ -48,6 +50,9 @@
     collapsed: false,
     hidden: false,        // H: nothing of ours is drawn at all
     themeOn: true,        // T: dark restyle of the platform (default on)
+    avatar: '',           // data URI, only ever on the platform page's own localStorage
+    navCollapsed: false,  // right sidebar slid away
+    mascot: null,         // the little character element
     lastSave: 0,
     resumeOffered: false,
     hideTimer: 0
@@ -176,6 +181,154 @@
     }
     if (d.mrfe === 'theme-state') { state.themeOn = !!d.on; paintThemeBtn(); return; }
     if (d.mrfe === 'theme-query' && ON_SITE && window.top === window) broadcastTheme();
+    if (d.mrfe === 'avatar-set' && ON_SITE && window.top === window) storeAvatar(String(d.data || ''));
+    if (d.mrfe === 'avatar-clear' && ON_SITE && window.top === window) clearAvatar();
+  }
+
+  /* ---------- local-only avatar ---------- */
+  function pickAvatar() {
+    var inp = document.getElementById('mrfe-avatar-input');
+    if (!inp) {
+      inp = document.createElement('input');
+      inp.type = 'file';
+      inp.accept = 'image/*';
+      inp.id = 'mrfe-avatar-input';
+      inp.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0';
+      inp.addEventListener('change', onAvatarFile);
+      (document.body || document.documentElement).appendChild(inp);
+    }
+    try { inp.click(); } catch (e) {}
+  }
+  function onAvatarFile(ev) {
+    var f = ev && ev.target && ev.target.files && ev.target.files[0];
+    if (!f) return;
+    try {
+      var fr = new FileReader();
+      fr.onload = function () {
+        var im = new Image();
+        im.onload = function () {
+          try {
+            var S = 128, c = document.createElement('canvas');
+            c.width = S; c.height = S;
+            var ctx = c.getContext('2d');
+            var side = Math.min(im.width || S, im.height || S);
+            ctx.drawImage(im, ((im.width || side) - side) / 2, ((im.height || side) - side) / 2, side, side, 0, 0, S, S);
+            var uri = c.toDataURL('image/jpeg', 0.85);   // stays in this browser
+            if (window.top !== window) {
+              try { window.top.postMessage({ mrfe: 'avatar-set', data: uri }, '*'); } catch (e) {}
+              flash('الصورة اتحفظت على الجهاز');
+            } else storeAvatar(uri);
+          } catch (e) { flash('مش قادر أقرا الصورة'); }
+        };
+        im.onerror = function () { flash('الملف ده مش صورة'); };
+        im.src = String(fr.result || '');
+      };
+      fr.readAsDataURL(f);
+    } catch (e) {}
+    try { ev.target.value = ''; } catch (e) {}
+  }
+  function storeAvatar(uri) {
+    state.avatar = uri || '';
+    try { if (uri) localStorage.setItem(AVATAR_KEY, uri); else localStorage.removeItem(AVATAR_KEY); } catch (e) {}
+    paintAvatar();
+    flash(uri ? 'الصورة اتحفظت على الجهاز' : 'الصورة اتشالت');
+  }
+  function clearAvatar() { storeAvatar(''); }
+  function avatarWanted() { try { return localStorage.getItem(AVATAR_KEY) || ''; } catch (e) { return ''; } }
+  function paintAvatar() {
+    if (!ON_SITE) return;
+    var box = document.querySelector('.main-con-user-content-side-bar');
+    var wrap = document.getElementById('mrfe-avatar');
+    if (!state.avatar) {
+      if (wrap && wrap.parentElement) wrap.parentElement.removeChild(wrap);
+      if (box) box.classList.remove('mrfe-has-avatar');
+      return;
+    }
+    if (!box) return;
+    if (!wrap) {
+      wrap = document.createElement('span');
+      wrap.id = 'mrfe-avatar';
+      wrap.className = 'mrfe-avatar';
+      var im = document.createElement('img');
+      im.alt = 'صورتك';
+      wrap.appendChild(im);
+      var x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'mrfe-avatar-x';
+      x.title = 'امسح الصورة';
+      x.setAttribute('aria-label', 'امسح الصورة');
+      x.textContent = '×';
+      x.addEventListener('click', function (ev) { ev.preventDefault(); ev.stopPropagation(); clearAvatar(); });
+      wrap.appendChild(x);
+      box.insertBefore(wrap, box.firstChild);
+    }
+    var img = wrap.querySelector('img');
+    if (img && img.getAttribute('src') !== state.avatar) img.setAttribute('src', state.avatar);
+    box.classList.add('mrfe-has-avatar');
+  }
+
+  /* ---------- the little character ---------- */
+  var MASCOT_SVG = '<svg viewBox="0 0 56 66" aria-hidden="true"><g class="mrfe-m-body">' +
+    '<rect x="20" y="44" width="6" height="15" rx="3" fill="#1f2b3d"/><rect x="30" y="44" width="6" height="15" rx="3" fill="#1f2b3d"/>' +
+    '<rect x="15" y="26" width="26" height="22" rx="10" fill="#0ea5e9"/>' +
+    '<rect x="9" y="29" width="6" height="15" rx="3" fill="#0ea5e9"/><rect x="41" y="29" width="6" height="15" rx="3" fill="#0ea5e9"/>' +
+    '<circle cx="28" cy="16" r="13" fill="#fbe0c4"/>' +
+    '<path d="M16 10c2-6 8-9 12-9s10 3 12 9c-6-2-18-2-24 0z" fill="#1f2b3d"/>' +
+    '<g class="mrfe-m-eyes"><circle cx="23" cy="16" r="1.9" fill="#0f172a"/><circle cx="33" cy="16" r="1.9" fill="#0f172a"/></g>' +
+    '<path d="M23 21q5 4 10 0" stroke="#0f172a" stroke-width="1.6" fill="none" stroke-linecap="round"/>' +
+    '</g></svg>';
+  function paintMascot() {
+    if (!ON_SITE || !document.body) return;
+    if (state.hidden) {
+      if (state.mascot && state.mascot.parentElement) state.mascot.parentElement.removeChild(state.mascot);
+      state.mascot = null;
+      return;
+    }
+    if (state.mascot && state.mascot.parentElement) return;
+    var d = document.createElement('div');
+    d.className = 'mrfe-mascot';
+    d.title = 'رفيقك في المذاكرة';
+    d.innerHTML = MASCOT_SVG;
+    document.body.appendChild(d);
+    state.mascot = d;
+  }
+
+  /* ---------- collapsible right sidebar ---------- */
+  function navWanted() {
+    try { return localStorage.getItem(NAV_KEY) === '1'; } catch (e) { return false; }
+  }
+  function paintNav() {
+    if (!ON_SITE) return;
+    try { document.documentElement.classList.toggle('mrfe-nav-collapsed', !!state.navCollapsed); } catch (e) {}
+    if (!state.navCollapsed) {
+      var sb = document.querySelector('.main-con-side-bar-web');
+      var w = sb ? Math.round(sb.getBoundingClientRect().width) : 0;
+      if (w > 40) { try { document.documentElement.style.setProperty('--mrfe-nav-w', w + 'px'); } catch (e) {} }
+    }
+    var b = document.getElementById('mrfe-nav-toggle');
+    if (b) {
+      b.title = state.navCollapsed ? 'افتح القائمة الجانبية' : 'اقفل القائمة الجانبية';
+      b.setAttribute('aria-label', b.title);
+      b.setAttribute('aria-expanded', state.navCollapsed ? 'false' : 'true');
+    }
+  }
+  function toggleNav() {
+    state.navCollapsed = !state.navCollapsed;
+    try { localStorage.setItem(NAV_KEY, state.navCollapsed ? '1' : '0'); } catch (e) {}
+    paintNav();
+  }
+  function ensureNavToggle() {
+    if (!ON_SITE || !document.body) return;
+    if (!document.querySelector('.main-con-side-bar-web')) return;
+    if (document.getElementById('mrfe-nav-toggle')) return;
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.id = 'mrfe-nav-toggle';
+    b.className = 'mrfe-nav-toggle';
+    b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    b.addEventListener('click', function (ev) { ev.preventDefault(); ev.stopPropagation(); toggleNav(); });
+    document.body.appendChild(b);
+    paintNav();
   }
 
   /* ---------- finding the player ---------- */
@@ -421,6 +574,7 @@
     full: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5v2H6v3H4zm16 0h-2V6h-3V4h5v5zM4 15h2v3h3v2H4v-5zm14 3v-3h2v5h-5v-2h3z"/></svg>',
     exitFull: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg>',
     moon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.3 3a9 9 0 1 0 8.7 11.3 7.2 7.2 0 0 1-8.7-11.3z"/></svg>',
+    avatar: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-4.2 0-7 2.1-7 4.6V21h14v-2.4c0-2.5-2.8-4.6-7-4.6z"/></svg>',
     sun: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0-5a1 1 0 0 1 1 1v2h-2V3a1 1 0 0 1 1-1zm0 17a1 1 0 0 1 1 1v2h-2v-2a1 1 0 0 1 1-1zM2 11h3v2H2zm17 0h3v2h-3zM4.2 5.6l1.4-1.4 2.1 2.1-1.4 1.4zm12.1 12.1 1.4-1.4 2.1 2.1-1.4 1.4zM5.6 19.8l-1.4-1.4 2.1-2.1 1.4 1.4zM17.7 7.7l-1.4-1.4 2.1-2.1 1.4 1.4z"/></svg>',
     grip: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h2v2H9zm4 0h2v2h-2zM9 11h2v2H9zm4 0h2v2h-2zM9 16h2v2H9zm4 0h2v2h-2z"/></svg>'
   };
@@ -445,8 +599,10 @@
 
     var thm = mkBtn(ICON.moon, 'الوضع الداكن (T)', requestThemeToggle, 'mrfe-theme-btn');
     thm.innerHTML = ICON.moon;
+    var av = mkBtn(ICON.avatar, 'اختار صورة شخصية من جهازك', pickAvatar, 'mrfe-avatar-btn');
+    av.innerHTML = ICON.avatar;
     var min = mkBtn('–', 'تصغير الشريط', function () { setCollapsed(true); }, 'mrfe-min-btn');
-    [play, back, fwd, spd, full, thm, min].forEach(function (b) { row.appendChild(b); });
+    [play, back, fwd, spd, full, thm, av, min].forEach(function (b) { row.appendChild(b); });
     var flashEl = el('div', 'mrfe-flash');
     bar.appendChild(grip);
     bar.appendChild(row);
@@ -694,7 +850,26 @@
       '.mrfe-bar.mrfe-min{padding:4px 8px!important;opacity:.55!important}',
       '.mrfe-bar.mrfe-off{display:none!important}',
       '.mrfe-fs-btn.mrfe-fs-on{background:rgba(46,204,113,.35)!important;border-color:rgba(46,204,113,.6)!important}',
-      '.mrfe-hidden .mrfe-bar,.mrfe-hidden .mrfe-resume,.mrfe-hidden .mrfe-hint{display:none!important}',
+      '.mrfe-hidden .mrfe-bar,.mrfe-hidden .mrfe-resume,.mrfe-hidden .mrfe-hint,.mrfe-hidden .mrfe-mascot{display:none!important}',
+      '.mrfe-avatar{display:inline-flex!important;position:relative!important;flex:0 0 auto!important;width:42px!important;height:42px!important;margin-inline-end:8px!important}',
+      '.mrfe-avatar img{width:42px!important;height:42px!important;border-radius:50%!important;object-fit:cover!important;border:2px solid rgba(255,255,255,.6)!important;box-shadow:0 2px 8px rgba(0,0,0,.35)!important;display:block!important}',
+      '.mrfe-avatar-x{position:absolute!important;top:-4px!important;left:-4px!important;width:18px!important;height:18px!important;border-radius:50%!important;border:0!important;background:#dc2626!important;color:#fff!important;font-size:13px!important;line-height:1!important;padding:0!important;cursor:pointer!important;opacity:0!important;transition:opacity .15s!important;display:flex!important;align-items:center!important;justify-content:center!important}',
+      '.mrfe-avatar:hover .mrfe-avatar-x{opacity:1!important}',
+      '.main-con-user-content-side-bar.mrfe-has-avatar>img{display:none!important}',
+      '.mrfe-mascot{position:fixed!important;left:16px!important;bottom:12px!important;width:56px!important;height:66px!important;z-index:2147482000!important;pointer-events:none!important;animation:mrfe-walk 26s ease-in-out infinite!important}',
+      '.mrfe-mascot svg{display:block!important;width:56px!important;height:66px!important;pointer-events:auto!important;cursor:pointer!important;filter:drop-shadow(0 5px 8px rgba(0,0,0,.35))!important}',
+      '.mrfe-mascot .mrfe-m-body{animation:mrfe-bob 3.4s ease-in-out infinite!important;transform-box:fill-box!important;transform-origin:50% 100%!important}',
+      '.mrfe-mascot .mrfe-m-eyes{animation:mrfe-blink 4.4s steps(1,end) infinite!important;transform-box:fill-box!important;transform-origin:50% 50%!important}',
+      'html.mrfe-paused .mrfe-mascot,html.mrfe-paused .mrfe-mascot *{animation-play-state:paused!important}',
+      '@keyframes mrfe-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}',
+      '@keyframes mrfe-blink{0%,90%{transform:scaleY(1)}93%{transform:scaleY(.12)}96%,100%{transform:scaleY(1)}}',
+      '@keyframes mrfe-walk{0%,55%{transform:translateX(0)}68%,80%{transform:translateX(120px)}93%,100%{transform:translateX(0)}}',
+      '.mrfe-nav-toggle{position:fixed!important;top:50%!important;right:var(--mrfe-nav-w,350px)!important;transform:translateY(-50%)!important;z-index:2147482100!important;width:22px!important;height:56px!important;border-radius:12px 0 0 12px!important;border:1px solid rgba(255,255,255,.2)!important;border-inline-end:0!important;background:rgba(17,20,28,.92)!important;color:#7dd3fc!important;display:flex!important;align-items:center!important;justify-content:center!important;cursor:pointer!important;padding:0!important;transition:right .22s ease,background .15s!important}',
+      '.mrfe-nav-toggle:hover{background:rgba(14,165,233,.9)!important;color:#fff!important}',
+      '.mrfe-nav-toggle svg{width:16px!important;height:16px!important;transition:transform .22s!important}',
+      'html.mrfe-nav-collapsed .mrfe-nav-toggle{right:0!important}',
+      'html.mrfe-nav-collapsed .mrfe-nav-toggle svg{transform:rotate(180deg)!important}',
+      'html.mrfe-nav-collapsed .main-con-side-bar-web{width:0!important;min-width:0!important;max-width:0!important;padding:0!important;margin:0!important;overflow:hidden!important;border:0!important;opacity:0!important;pointer-events:none!important}',
       '.mrfe-theme-btn.mrfe-theme-on{background:rgba(14,165,233,.28)!important;border-color:rgba(14,165,233,.55)!important}',
       'html[data-mrfe-theme="on"]{--bg:#0b1220!important;--bg-alt:#101a2c!important;--bg-soft:#0f1729!important;--bg-white:#121c2e!important;--bg-body:#0b1220!important;--border:#243049!important;--text:#e8eefc!important;--text-soft:#a8b6d1!important;--color-1:#a8b6d1!important;--brand:#0ea5e9!important;--brand-hover:#38bdf8!important;--brand-dark:#0b3b5a!important;--brand-mid:#0e7490!important;--brand-mid2:#0b3b5a!important;--brand-mid3:#082433!important;--brand-darker:#082433!important;--gold:#22c55e!important;--header-bg:#15803d!important;--header-shadow:rgba(0,0,0,.45)!important;--card-shadow:rgba(0,0,0,.35)!important;--card-shadow-hover:rgba(0,0,0,.55)!important;--badge-brand-bg:#0e2a3d!important;--badge-brand-text:#7dd3fc!important;--badge-gold-bg:#123524!important;--badge-gold-text:#86efac!important;background:#0b1220!important;color-scheme:dark}',
       'html[data-mrfe-theme="on"] body{background:#0b1220!important;color:#e8eefc!important}',
@@ -791,6 +966,7 @@
 
   /* ---------- main loop ---------- */
   function tick() {
+    if (ON_SITE) { ensureNavToggle(); paintAvatar(); paintMascot(); }
     var r = null;
     try { r = resolve(); } catch (e) { r = null; }
 
@@ -876,12 +1052,19 @@
     if (ON_SITE && !THEME_OFF_PAGE) { state.themeOn = themeWanted(); paintTheme(); }
     else if (window.top !== window) { try { window.top.postMessage({ mrfe: 'theme-query' }, '*'); } catch (e) {} }
     window.addEventListener('message', onThemeMessage, false);
+    if (ON_SITE) {
+      state.avatar = avatarWanted();
+      state.navCollapsed = navWanted();
+      try { paintNav(); } catch (e) {}
+      try { document.documentElement.classList.toggle('mrfe-paused', document.visibilityState === 'hidden'); } catch (e) {}
+    }
     window.addEventListener('keydown', onKey, true);
     document.addEventListener('fullscreenchange', onFS, true);
     document.addEventListener('webkitfullscreenchange', onFS, true);
     window.addEventListener('beforeunload', onLeave);
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'hidden') onLeave();
+      try { document.documentElement.classList.toggle('mrfe-paused', document.visibilityState === 'hidden'); } catch (e) {}
     });
     window.addEventListener('popstate', function () {
       state.resumeOffered = false;
@@ -905,7 +1088,7 @@
     } catch (e) {}
     setInterval(tick, 1500);
     tick();
-    console.info('[MRFE] v1.4.0 active on', location.hostname + location.pathname, '| frames:', document.querySelectorAll('iframe').length);
+    console.info('[MRFE] v1.5.0 active on', location.hostname + location.pathname, '| frames:', document.querySelectorAll('iframe').length);
   }
 
   // document-start: the DOM may not exist yet, so everything is tolerant of that
