@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         مشغل محاضرات مستر رضا الفاروق
 // @namespace    https://samaankapeel.github.io/userscripts/
-// @version      1.6.0
+// @version      1.6.1
 // @description  اختصارات كيبورد للمحاضرات (تشغيل، تقديم، سرعة، ملء الشاشة) من غير أي حاجة ظاهرة على الصفحة — mrredaelfarouk.com
 // @author       samaankapeel
 // @match        *://*/*
@@ -205,10 +205,75 @@
   }
   function onFsMessage(ev) {
     var d = ev && ev.data;
-    if (!d || typeof d !== 'object' || d.mrfe !== 'fs') return;
-    if (window.top !== window) return;
-    if (fsEl()) { exitFs(); return; }
-    fullscreenFrame();
+    if (!d || typeof d !== 'object') return;
+    if (d.mrfe === 'fs') {
+      if (window.top !== window) return;
+      if (fsEl()) { exitFs(); return; }
+      fullscreenFrame();
+      return;
+    }
+    if (d.mrfe === 'pos-query' || d.mrfe === 'pos-set' || d.mrfe === 'pos-clear') {
+      if (window.top !== window || !SITE.test(location.hostname)) return;
+      if (!fromChildFrame(ev)) return;
+      if (d.mrfe === 'pos-query') {
+        try { ev.source.postMessage({ mrfe: 'pos', t: readPos() }, '*'); } catch (e) {}
+      } else if (d.mrfe === 'pos-set') {
+        if (typeof d.t === 'number') writePos(d.t);
+      } else clearPos();
+      return;
+    }
+    if (d.mrfe === 'pos') resumeAt(state.video, d.t);
+  }
+
+  /* ---------- silent resume: remember where he stopped ---------- */
+  var lastWrite = 0, resumed = false, endedHooked = null;
+
+  function posKey() { return 'mrfe:pos:' + location.pathname; }
+  function readPos() {
+    try { var r = localStorage.getItem(posKey()); var n = r ? Number(r) : -1; return isFinite(n) ? n : -1; } catch (e) { return -1; }
+  }
+  function writePos(t) { try { localStorage.setItem(posKey(), String(Math.max(0, Math.floor(t)))); } catch (e) {} }
+  function clearPos() { try { localStorage.removeItem(posKey()); } catch (e) {} }
+  function fromChildFrame(ev) {
+    if (!ev || !ev.source) return false;
+    var fr = framesIn(document);
+    for (var i = 0; i < fr.length; i++) {
+      try { if (fr[i].contentWindow === ev.source) return true; } catch (e) {}
+    }
+    return false;
+  }
+  function resumeAt(v, t) {
+    if (resumed || !v || typeof t !== 'number' || !isFinite(t) || t < 5) return;
+    var d = v.duration;
+    if (!isFinite(d) || d <= 0) return;
+    resumed = true;
+    if (t > d - 20) {                               // finished: start from the top next time
+      if (window.top === window) { if (SITE.test(location.hostname)) clearPos(); }
+      else { try { window.top.postMessage({ mrfe: 'pos-clear' }, '*'); } catch (e) {} }
+      return;
+    }
+    try { v.currentTime = t; } catch (e) {}
+  }
+  function trackPosition() {
+    var v = state.video;
+    if (!v) return;
+    if (endedHooked !== v) {
+      endedHooked = v;
+      v.addEventListener('ended', function () {
+        if (window.top === window) { if (SITE.test(location.hostname)) clearPos(); }
+        else { try { window.top.postMessage({ mrfe: 'pos-clear' }, '*'); } catch (e) {} }
+      });
+    }
+    if (!resumed) {
+      if (window.top === window) resumeAt(v, readPos());
+      else { try { window.top.postMessage({ mrfe: 'pos-query' }, '*'); } catch (e) {} }
+    }
+    if (v.paused || v.ended) return;
+    var now = Date.now();
+    if (now - lastWrite < 4000) return;
+    lastWrite = now;
+    if (window.top === window) { if (SITE.test(location.hostname)) writePos(v.currentTime); }
+    else { try { window.top.postMessage({ mrfe: 'pos-set', t: v.currentTime }, '*'); } catch (e) {} }
   }
 
   /* ---------- actions ---------- */
@@ -238,27 +303,32 @@
   }
 
   /* ---------- keyboard (the only thing this script does) ---------- */
+  // The physical key comes first: event.code is the same on every keyboard
+  // layout, so the shortcuts keep working while the Arabic layout is on (there
+  // the F key types ب). The produced character is only a fallback, and it
+  // accepts the Latin and the Arabic letter that share each key.
   function onKey(e) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (isTyping(e.target)) return;
 
-    var k = e.key;
-    var code = e.code;
+    var code = e.code || '';
+    var k = e.key || '';
     var shift = e.shiftKey;
     var handled = true;
 
-    if (k === ' ' || k === 'Spacebar' || code === 'Space') togglePlay();
-    else if (k === 'ArrowLeft') seekBy(shift ? -30 : -5);
-    else if (k === 'ArrowRight') seekBy(shift ? 30 : 5);
-    else if (k === 'ArrowUp') nudgeVolume(0.1);
-    else if (k === 'ArrowDown') nudgeVolume(-0.1);
-    else if (k === 'm' || k === 'M') toggleMute();
-    else if (k === 'f' || k === 'F') toggleFullscreen();
-    else if (k === 'k' || k === 'K') togglePlay();
-    else if (k === 'j' || k === 'J') seekBy(-10);
-    else if (k === 'l' || k === 'L') seekBy(10);
-    else if (k === '>' || (shift && k === '.')) cycleSpeed(1);
-    else if (k === '<' || (shift && k === ',')) cycleSpeed(-1);
+    if (code === 'Space' || k === ' ' || k === 'Spacebar') togglePlay();
+    else if (code === 'KeyK' || k === 'k' || k === 'K' || k === 'ن') togglePlay();
+    else if (code === 'ArrowLeft' || k === 'ArrowLeft') seekBy(shift ? -30 : -5);
+    else if (code === 'ArrowRight' || k === 'ArrowRight') seekBy(shift ? 30 : 5);
+    else if (code === 'ArrowUp' || k === 'ArrowUp') nudgeVolume(0.1);
+    else if (code === 'ArrowDown' || k === 'ArrowDown') nudgeVolume(-0.1);
+    else if (code === 'KeyM' || k === 'm' || k === 'M' || k === 'ة') toggleMute();
+    else if (code === 'KeyF' || k === 'f' || k === 'F' || k === 'ب') toggleFullscreen();
+    else if (code === 'KeyJ' || k === 'j' || k === 'J' || k === 'ت') seekBy(-10);
+    else if (code === 'KeyL' || k === 'l' || k === 'L' || k === 'م') seekBy(10);
+    else if ((code === 'Period' || code === 'Comma') && shift) cycleSpeed(code === 'Period' ? 1 : -1);
+    else if (k === '>') cycleSpeed(1);
+    else if (k === '<') cycleSpeed(-1);
     else handled = false;
 
     if (handled) {
@@ -278,6 +348,7 @@
       if (idx >= 0 && !state.speedTouched) state.speedIdx = idx;
     }
     state.frame = playerFrame();
+    trackPosition();
   }
   var started = false;
   function boot() {
