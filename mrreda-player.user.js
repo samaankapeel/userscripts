@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         مشغل محاضرات مستر رضا الفاروق
 // @namespace    https://samaankapeel.github.io/userscripts/
-// @version      1.1.0
+// @version      1.2.0
 // @description  شريط تحكم عايم + كيبورد + استكمال من آخر مكان على منصة mrredaelfarouk.com
 // @author       samaankapeel
 // @match        *://*/*
@@ -509,7 +509,7 @@
     css.id = 'mrfe-css';
     css.textContent = [
       '.mrfe-bar{position:fixed!important;left:var(--mrfe-x,50%)!important;top:var(--mrfe-y,auto)!important;',
-      'transform:var(--mrfe-tf,translateX(-50%))!important;bottom:var(--mrfe-b,18px)!important;z-index:2147483000!important;',
+      'transform:var(--mrfe-tf,translateX(-50%))!important;bottom:var(--mrfe-b,64px)!important;z-index:2147483000!important;',
       'display:flex!important;flex-direction:column!important;align-items:center!important;gap:6px!important;',
       'background:rgba(17,20,28,.86)!important;border:1px solid rgba(255,255,255,.14)!important;border-radius:16px!important;',
       'padding:8px 10px!important;box-shadow:0 10px 28px rgba(0,0,0,.45)!important;backdrop-filter:blur(8px)!important;',
@@ -534,6 +534,10 @@
       '.mrfe-bar.mrfe-min{padding:4px 8px!important;opacity:.55!important}',
       '.mrfe-bar.mrfe-off{display:none!important}',
       '.mrfe-bar.mrfe-min:hover{opacity:1!important}',
+      '.mrfe-hint{position:fixed!important;left:var(--mrfe-x,16px)!important;top:var(--mrfe-y,16px)!important;z-index:2147483002!important;',
+      'background:rgba(17,20,28,.92)!important;color:#fff!important;border:1px solid rgba(255,255,255,.2)!important;border-radius:10px!important;',
+      'padding:8px 12px!important;font-size:13px!important;font-family:"Segoe UI",Tahoma,Arial,sans-serif!important;pointer-events:none!important;',
+      'box-shadow:0 6px 18px rgba(0,0,0,.4)!important}',
       '.mrfe-resume{position:fixed!important;left:50%!important;transform:translateX(-50%)!important;bottom:112px!important;z-index:2147483001!important;',
       'display:flex!important;align-items:center!important;gap:10px!important;background:rgba(17,20,28,.94)!important;color:#fff!important;',
       'border:1px solid rgba(255,255,255,.18)!important;border-radius:14px!important;padding:10px 14px!important;',
@@ -552,6 +556,30 @@
     catch (e) { return 'video'; }
   }
 
+  var PLAYER_HOSTS = /(vdocipher|youtube|youtu\.be|vimeo|bunny|mediadelivery|mux\.com|cloudflarestream|jwplayer|wistia|dailymotion|streamtape)/i;
+
+  function showHint(frame) {
+    if (state.hintShown || !document.body) return;
+    state.hintShown = true;
+    var r = frame.getBoundingClientRect();
+    var pill = el('div', 'mrfe-hint', 'شريط التحكم جوه الفيديو');
+    pill.setAttribute('dir', 'rtl');
+    pill.style.setProperty('--mrfe-x', Math.round(Math.max(8, r.left + 16)) + 'px');
+    pill.style.setProperty('--mrfe-y', Math.round(Math.max(8, r.top + 16)) + 'px');
+    document.body.appendChild(pill);
+    setTimeout(function () { if (pill.parentElement) pill.remove(); }, 8000);
+  }
+
+  function maybeHint() {
+    if (state.hintShown) return;
+    var frames = document.querySelectorAll('iframe');
+    for (var i = 0; i < frames.length; i++) {
+      var f = frames[i];
+      if (f.offsetWidth < 320 || f.offsetHeight < 200) continue;
+      if (PLAYER_HOSTS.test(f.src || '')) { showHint(f); return; }
+    }
+  }
+
   /* ---------- main loop ---------- */
   function tick() {
     var r = null;
@@ -559,6 +587,7 @@
 
     if (!r) {
       if (state.bar) state.bar.classList.add('mrfe-off');
+      maybeHint();
       state.video = null;
       state.embed = null;
       return;
