@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         مشغل محاضرات مستر رضا الفاروق
 // @namespace    https://samaankapeel.github.io/userscripts/
-// @version      1.6.6
+// @version      1.6.7
 // @description  اختصارات كيبورد، وتسريع مؤقت بالضغط المطول على المسطرة أو كلك شمال، من غير أي حاجة ظاهرة على الصفحة، mrredaelfarouk.com
 // @author       samaankapeel
 // @match        *://*/*
@@ -12,6 +12,7 @@
 // ==/UserScript==
 
 /*
+  1.6.7 - Q steps up and A steps down through the quality options exposed by the VdoCipher player. The player API supplies the options; no menu is opened or indicator drawn.
   1.6.6 - Number keys 0-4 set 1x through 2x. The parent page routes the
   shortcut to the cross-origin VdoCipher frame; no menu or indicator is drawn.
   1.6.5 - Holds from a paused state play at 2x, then return to paused on release.
@@ -62,7 +63,7 @@
     }
   } catch (e) {}
 
-  var state = { video: null, frame: null, speedIdx: 1, pendingSpeed: null };
+  var state = { video: null, frame: null, speedIdx: 1, pendingSpeed: null, qualityApiPromise: null, qualityFrame: null, qualityPlayer: null, qualitySelection: null, qualitySignature: '', qualityQueue: [], qualityBusy: false };
   window.__MRFE_KEY_STATE__ = state;
 
   function isTyping(el) {
@@ -257,6 +258,13 @@
       } else state.pendingSpeed = SPEEDS[speedIdx];
       return;
     }
+    if (d.mrfe === 'quality-step') {
+      var sourceFrame = vdoCipherFrame();
+      if (window.top !== window || !sourceFrame || ev.source !== sourceFrame.contentWindow || ev.origin !== VDOCIPHER_ORIGIN) return;
+      var qualityDirection = Number(d.direction);
+      if (qualityDirection === 1 || qualityDirection === -1) queueQualityStep(qualityDirection);
+      return;
+    }
     if (d.mrfe === 'fs') {
       if (window.top !== window) return;
       if (fsEl()) { exitFs(); return; }
@@ -321,6 +329,129 @@
     } catch (e) { return false; }
   }
 
+  /* ---------- VdoCipher quality control, API only (no menu or UI) ---------- */
+  function loadVdoAPI() {
+    if (window.VdoPlayer && typeof window.VdoPlayer.getInstance === 'function') return Promise.resolve(window.VdoPlayer);
+    if (state.qualityApiPromise) return state.qualityApiPromise;
+    state.qualityApiPromise = new Promise(function (resolve, reject) {
+      var script = document.createElement('script');
+      script.src = VDOCIPHER_ORIGIN + '/v2/api.js';
+      script.async = true;
+      script.onload = function () {
+        if (window.VdoPlayer && typeof window.VdoPlayer.getInstance === 'function') resolve(window.VdoPlayer);
+        else reject(new Error('VdoCipher API did not initialize'));
+      };
+      script.onerror = function () { reject(new Error('VdoCipher API failed to load')); };
+      var parent = document.head || document.documentElement;
+      if (!parent) { reject(new Error('No document root for VdoCipher API')); return; }
+      parent.appendChild(script);
+    }).catch(function (error) {
+      state.qualityApiPromise = null;
+      throw error;
+    });
+    return state.qualityApiPromise;
+  }
+  function qualityApiFor(frame) {
+    if (state.qualityFrame !== frame) {
+      state.qualityFrame = frame;
+      state.qualityPlayer = null;
+      state.qualitySelection = null;
+      state.qualitySignature = '';
+    }
+    return loadVdoAPI().then(function (VdoPlayer) {
+      if (!state.qualityPlayer) {
+        var player = VdoPlayer.getInstance(frame);
+        if (!player || !player.api) throw new Error('VdoCipher API instance unavailable');
+        state.qualityPlayer = player;
+        var api = player.api;
+        if (typeof api.addEventListener === 'function') {
+          try {
+            api.addEventListener('videoQualityChange', function (value) {
+              if (state.qualityFrame !== frame) return;
+              var id = value && typeof value === 'object' ? value.id : value;
+              if (id !== undefined && id !== null) state.qualitySelection = { kind: 'manual', id: String(id) };
+            });
+          } catch (e) {}
+          try {
+            api.addEventListener('videoAdaptivenessChange', function (value) {
+              if (state.qualityFrame === frame && value === true) state.qualitySelection = { kind: 'auto' };
+            });
+          } catch (e) {}
+        }
+      }
+      return state.qualityPlayer.api;
+    });
+  }
+  function normalizeQualities(data) {
+    var list = data && Array.isArray(data.qualities) ? data.qualities.slice() : [];
+    list = list.filter(function (item) {
+      return item && item.id !== undefined && item.id !== null && Number(item.id) >= 0;
+    });
+    var hasBitrates = list.length > 0 && list.every(function (item) { return Number(item.bitrate) > 0; });
+    var hasDimensions = list.length > 0 && list.every(function (item) { return Number(item.width) > 0 && Number(item.height) > 0; });
+    if (hasBitrates) list.sort(function (a, b) { return Number(b.bitrate) - Number(a.bitrate); });
+    else if (hasDimensions) list.sort(function (a, b) { return Number(b.width) * Number(b.height) - Number(a.width) * Number(a.height); });
+    var unique = [];
+    for (var i = 0; i < list.length; i++) {
+      if (!unique.some(function (item) { return String(item.id) === String(list[i].id); })) unique.push(list[i]);
+    }
+    return unique;
+  }
+  function qualitySignature(list) {
+    return list.map(function (item) { return [item.id, item.bitrate, item.width, item.height].join(':'); }).join('|');
+  }
+  function queueQualityStep(direction) {
+    state.qualityQueue.push(direction);
+    if (!state.qualityBusy) runQualitySteps();
+  }
+  function runQualitySteps() {
+    if (state.qualityBusy || !state.qualityQueue.length) return;
+    state.qualityBusy = true;
+    var direction = state.qualityQueue.shift();
+    var frame = vdoCipherFrame();
+    if (!frame) { state.qualityBusy = false; return; }
+    qualityApiFor(frame).then(function (api) {
+      if (typeof api.getVideoQualities !== 'function') throw new Error('VdoCipher quality API unavailable');
+      return Promise.resolve(api.getVideoQualities()).then(function (data) {
+        var qualities = normalizeQualities(data);
+        var signature = qualitySignature(qualities);
+        if (signature !== state.qualitySignature) {
+          state.qualitySignature = signature;
+          state.qualitySelection = null;
+        }
+        var options = [];
+        if (typeof api.enableAdaptiveVideo === 'function') options.push({ kind: 'auto' });
+        for (var i = 0; i < qualities.length; i++) options.push({ kind: 'manual', id: qualities[i].id, track: qualities[i] });
+        if (!options.length) return;
+
+        var current = -1;
+        if (state.qualitySelection) {
+          for (var j = 0; j < options.length; j++) {
+            if (options[j].kind === state.qualitySelection.kind && (options[j].kind === 'auto' || String(options[j].id) === state.qualitySelection.id)) { current = j; break; }
+          }
+        }
+        if (current < 0 && data && data.adaptive === true) current = 0;
+        if (current < 0) {
+          for (var k = 0; k < qualities.length; k++) {
+            if (qualities[k].active === true) {
+              for (var q = 0; q < options.length; q++) if (options[q].kind === 'manual' && String(options[q].id) === String(qualities[k].id)) { current = q; break; }
+              if (current >= 0) break;
+            }
+          }
+        }
+        if (current < 0) return;
+        var next = Math.max(0, Math.min(options.length - 1, current + (direction > 0 ? -1 : 1)));
+        if (next === current) return;
+        var selected = options[next];
+        var result = selected.kind === 'auto' ? api.enableAdaptiveVideo() : api.setVideoQuality(selected.id);
+        return Promise.resolve(result).then(function () { state.qualitySelection = selected.kind === 'auto' ? { kind: 'auto' } : { kind: 'manual', id: String(selected.id) }; });
+      });
+    }).catch(function () {}).then(function () {
+      state.qualityBusy = false;
+      if (state.qualityQueue.length) setTimeout(runQualitySteps, 0);
+    });
+  }
+
   /* ---------- keyboard shortcuts ---------- */
   // The physical key comes first: event.code is the same on every keyboard
   // layout, so the shortcuts keep working while the Arabic layout is on (there
@@ -336,7 +467,17 @@
     var handled = true;
     var speedRate = speedRateForDigit(e);
 
+    var qualityDirection = 0;
+    if (code === 'KeyQ' || (code === '' && (k === 'q' || k === 'Q' || k === 'ض'))) qualityDirection = 1;
+    else if (code === 'KeyA' || (code === '' && (k === 'a' || k === 'A' || k === 'ش'))) qualityDirection = -1;
+
     if (speedRate !== null && (state.video || vdoCipherFrame() || inVdoCipherFrame())) setSpeed(speedRate);
+    else if (qualityDirection && (state.video || vdoCipherFrame() || inVdoCipherFrame())) {
+      if (window.top === window) queueQualityStep(qualityDirection);
+      else {
+        try { window.top.postMessage({ mrfe: 'quality-step', direction: qualityDirection }, '*'); } catch (e) {}
+      }
+    }
     else if (code === 'Space' || k === ' ' || k === 'Spacebar') {
       var holdKeyDown = window.__MRFE_HOLD_SPACE_KEYDOWN__;
       if (typeof holdKeyDown === 'function') holdKeyDown(); else togglePlay();
