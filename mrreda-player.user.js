@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         مشغل محاضرات مستر رضا الفاروق
 // @namespace    https://samaankapeel.github.io/userscripts/
-// @version      1.6.4
+// @version      1.6.5
 // @description  اختصارات كيبورد، وتسريع مؤقت بالضغط المطول على المسطرة أو كلك شمال، من غير أي حاجة ظاهرة على الصفحة، mrredaelfarouk.com
 // @author       samaankapeel
 // @match        *://*/*
@@ -12,8 +12,8 @@
 // ==/UserScript==
 
 /*
-  1.6.4 - Hold Space or the left mouse button for temporary 2x playback.
-  Release restores the exact prior playback rate; a short Space press still
+  1.6.5 - Holds from a paused state play at 2x, then return to paused on release.
+  All holds restore the exact prior playback rate; a short Space press still
   toggles play/pause. Nothing is drawn or stored for this feature.
 
   1.6.3 — back to keyboard only. The resume position and the remembered
@@ -411,17 +411,30 @@
       var keyState = window.__MRFE_KEY_STATE__;
       if (keyState && typeof keyState.speedIdx === 'number') idx = keyState.speedIdx;
     } catch (e) {}
-    active = { source: source, video: video, rate: rate, speedIdx: idx };
-    try { video.playbackRate = 2; } catch (e) { active = null; }
+    active = { source: source, video: video, rate: rate, speedIdx: idx, wasPaused: !!video.paused };
+    try { video.playbackRate = 2; } catch (e) { active = null; return; }
+    if (active.wasPaused) {
+      try {
+        var playResult = video.play();
+        if (playResult && playResult.catch) playResult.catch(function () {});
+      } catch (e) {}
+    }
   }
   function restoreRate(source) {
     if (!active || (source && active.source !== source)) return;
-    try { active.video.playbackRate = active.rate; } catch (e) {}
-    if (active.speedIdx >= 0) {
+    var held = active;
+    try { held.video.playbackRate = held.rate; } catch (e) {}
+    if (held.speedIdx >= 0) {
       try {
         var keyState = window.__MRFE_KEY_STATE__;
-        if (keyState) keyState.speedIdx = active.speedIdx;
+        if (keyState) keyState.speedIdx = held.speedIdx;
       } catch (e) {}
+    }
+    if (held.wasPaused) {
+      try { held.video.pause(); } catch (e) {}
+      setTimeout(function () {
+        try { if (!held.video.paused) held.video.pause(); } catch (e) {}
+      }, 0);
     }
     active = null;
   }
