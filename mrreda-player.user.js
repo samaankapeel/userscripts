@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         مشغل محاضرات مستر رضا الفاروق
 // @namespace    https://samaankapeel.github.io/userscripts/
-// @version      1.6.3
-// @description  اختصارات كيبورد للمحاضرات (تشغيل، تقديم، سرعة، ملء الشاشة) من غير أي حاجة ظاهرة على الصفحة — mrredaelfarouk.com
+// @version      1.6.4
+// @description  اختصارات كيبورد، وتسريع مؤقت بالضغط المطول على المسطرة أو كلك شمال، من غير أي حاجة ظاهرة على الصفحة، mrredaelfarouk.com
 // @author       samaankapeel
 // @match        *://*/*
 // @run-at       document-start
@@ -12,6 +12,10 @@
 // ==/UserScript==
 
 /*
+  1.6.4 - Hold Space or the left mouse button for temporary 2x playback.
+  Release restores the exact prior playback rate; a short Space press still
+  toggles play/pause. Nothing is drawn or stored for this feature.
+
   1.6.3 — back to keyboard only. The resume position and the remembered
   speed/quality are gone, and the keys they left in localStorage are removed
   once. Nothing is saved, nothing is drawn, nothing extra runs.
@@ -56,6 +60,7 @@
   } catch (e) {}
 
   var state = { video: null, frame: null, speedIdx: 1 };
+  window.__MRFE_KEY_STATE__ = state;
 
   function isTyping(el) {
     if (!el) return false;
@@ -255,7 +260,7 @@
     if (state.video) state.video.playbackRate = r;
   }
 
-  /* ---------- keyboard (the only thing this script does) ---------- */
+  /* ---------- keyboard shortcuts ---------- */
   // The physical key comes first: event.code is the same on every keyboard
   // layout, so the shortcuts keep working while the Arabic layout is on (there
   // the F key types ب). The produced character is only a fallback, and it
@@ -269,7 +274,10 @@
     var shift = e.shiftKey;
     var handled = true;
 
-    if (code === 'Space' || k === ' ' || k === 'Spacebar') togglePlay();
+    if (code === 'Space' || k === ' ' || k === 'Spacebar') {
+      var holdKeyDown = window.__MRFE_HOLD_SPACE_KEYDOWN__;
+      if (typeof holdKeyDown === 'function') holdKeyDown(); else togglePlay();
+    }
     else if (code === 'KeyK' || k === 'k' || k === 'K' || k === 'ن') togglePlay();
     else if (code === 'ArrowLeft' || k === 'ArrowLeft') seekBy(shift ? -30 : -5);
     else if (code === 'ArrowRight' || k === 'ArrowRight') seekBy(shift ? 30 : 5);
@@ -307,6 +315,14 @@
     if (started) return;
     started = true;
     window.addEventListener('keydown', onKey, true);
+    window.addEventListener('keyup', function (e) {
+      if (isTyping(e.target) || !(e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar')) return;
+      var holdKeyUp = window.__MRFE_HOLD_SPACE_KEYUP__;
+      if (typeof holdKeyUp === 'function') holdKeyUp(togglePlay); else togglePlay();
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      e.stopPropagation();
+    }, true);
     window.addEventListener('message', onFsMessage, false);
     tick();
     try { new MutationObserver(tick).observe(document.documentElement, { childList: true, subtree: true }); } catch (e) {}
@@ -322,4 +338,178 @@
     } catch (e) {}
     setTimeout(boot, 300);
   }
+})();
+
+(function () {
+  'use strict';
+  if (window.__MRFE_HOLD_164__) return;
+
+  var SITE = /(^|\.)mrredaelfarouk\.com$/i;
+  var PLAYER_ORIGIN = 'https://player.vdocipher.com';
+  var HOLD_MS = 350;
+  var mouseTimer = null;
+  var spaceTimer = null;
+  var active = null;
+  var remoteFrame = null;
+  var spaceDown = false;
+  var spaceLongTriggered = false;
+
+  function isRelevant() {
+    try { if (SITE.test(location.hostname)) return true; } catch (e) {}
+    try {
+      var origins = location.ancestorOrigins;
+      if (origins) for (var i = 0; i < origins.length; i++) {
+        if (/mrredaelfarouk\.com/i.test(origins[i])) return true;
+      }
+    } catch (e) {}
+    try { return /mrredaelfarouk\.com/i.test(document.referrer || ''); } catch (e) {}
+    return false;
+  }
+  if (!isRelevant()) return;
+  window.__MRFE_HOLD_164__ = true;
+
+  function platformOrigin(origin) {
+    return /^https?:\/\/(?:www\.)?mrredaelfarouk\.com$/i.test(origin || '');
+  }
+  function vdoFrameFor(source) {
+    var frames;
+    try { frames = document.querySelectorAll('iframe,frame'); } catch (e) { return null; }
+    for (var i = 0; i < frames.length; i++) {
+      var frame = frames[i];
+      if (frame.contentWindow !== source) continue;
+      try { if (new URL(frame.src, location.href).origin === PLAYER_ORIGIN) return frame; } catch (e) {}
+    }
+    return null;
+  }
+  function notifyParent(kind) {
+    if (window.top === window) return;
+    try { window.top.postMessage({ mrfe: kind }, '*'); } catch (e) {}
+  }
+  function chooseVideo() {
+    var videos;
+    try { videos = document.querySelectorAll('video'); } catch (e) { return null; }
+    var best = null;
+    var score = -1;
+    for (var i = 0; i < videos.length; i++) {
+      var video = videos[i];
+      var r;
+      try { r = video.getBoundingClientRect(); } catch (e) { r = null; }
+      var area = r && r.width && r.height ? r.width * r.height : 0;
+      var candidate = area + (video.readyState > 0 ? 100000 : 0) + (!video.paused && !video.ended ? 10000000 : 0);
+      if (candidate > score) { score = candidate; best = video; }
+    }
+    return best;
+  }
+  function beginRateHold(source) {
+    if (active) return;
+    var video = chooseVideo();
+    if (!video) return;
+    var rate = Number(video.playbackRate);
+    if (!isFinite(rate)) return;
+    var idx = -1;
+    try {
+      var keyState = window.__MRFE_KEY_STATE__;
+      if (keyState && typeof keyState.speedIdx === 'number') idx = keyState.speedIdx;
+    } catch (e) {}
+    active = { source: source, video: video, rate: rate, speedIdx: idx };
+    try { video.playbackRate = 2; } catch (e) { active = null; }
+  }
+  function restoreRate(source) {
+    if (!active || (source && active.source !== source)) return;
+    try { active.video.playbackRate = active.rate; } catch (e) {}
+    if (active.speedIdx >= 0) {
+      try {
+        var keyState = window.__MRFE_KEY_STATE__;
+        if (keyState) keyState.speedIdx = active.speedIdx;
+      } catch (e) {}
+    }
+    active = null;
+  }
+  function startMouse(event) {
+    if (!event || event.button !== 0 || mouseTimer !== null) return;
+    if (window.top === window) {
+      var target = event.target;
+      var tag = target && (target.tagName || '').toUpperCase();
+      if (tag !== 'VIDEO' && !(target && target.closest && target.closest('video'))) return;
+    }
+    if (window.top !== window) notifyParent('hold-start');
+    mouseTimer = setTimeout(function () {
+      mouseTimer = null;
+      beginRateHold('mouse');
+    }, HOLD_MS);
+  }
+  function releaseMouse(notify) {
+    if (mouseTimer !== null) {
+      clearTimeout(mouseTimer);
+      mouseTimer = null;
+    }
+    restoreRate('mouse');
+    if (notify) notifyParent('hold-end');
+  }
+  function startSpace() {
+    if (spaceDown) return;
+    spaceDown = true;
+    spaceLongTriggered = false;
+    spaceTimer = setTimeout(function () {
+      spaceTimer = null;
+      spaceLongTriggered = true;
+      beginRateHold('space');
+    }, HOLD_MS);
+  }
+  function releaseSpace(togglePlay) {
+    if (!spaceDown) return;
+    spaceDown = false;
+    if (spaceTimer !== null) {
+      clearTimeout(spaceTimer);
+      spaceTimer = null;
+    }
+    var wasLong = spaceLongTriggered;
+    spaceLongTriggered = false;
+    restoreRate('space');
+    if (!wasLong && typeof togglePlay === 'function') togglePlay();
+  }
+  function handleMessage(event) {
+    var data = event && event.data;
+    if (!data || typeof data !== 'object') return;
+
+    if (window.top !== window) {
+      if (data.mrfe === 'hold-release' && event.source === window.top && platformOrigin(event.origin)) {
+        releaseMouse(true);
+      }
+      return;
+    }
+
+    if (data.mrfe === 'hold-start' && event.origin === PLAYER_ORIGIN) {
+      if (vdoFrameFor(event.source)) remoteFrame = event.source;
+    } else if (data.mrfe === 'hold-end' && event.origin === PLAYER_ORIGIN && remoteFrame === event.source) {
+      remoteFrame = null;
+    }
+  }
+  function releaseRemote() {
+    var source = remoteFrame;
+    remoteFrame = null;
+    if (!source) return;
+    try { source.postMessage({ mrfe: 'hold-release' }, PLAYER_ORIGIN); } catch (e) {}
+  }
+  function onMouseUp() {
+    releaseMouse(true);
+    if (window.top === window) releaseRemote();
+  }
+  function onBlur() {
+    if (window.top === window) releaseRemote();
+    releaseMouse(true);
+    releaseSpace(null);
+  }
+  function onVisibilityChange() {
+    if (document.visibilityState === 'hidden') onBlur();
+  }
+
+  window.__MRFE_HOLD_SPACE_KEYDOWN__ = startSpace;
+  window.__MRFE_HOLD_SPACE_KEYUP__ = releaseSpace;
+  window.addEventListener('mousedown', startMouse, true);
+  window.addEventListener('mouseup', onMouseUp, true);
+  window.addEventListener('pointercancel', onMouseUp, true);
+  window.addEventListener('blur', onBlur, false);
+  window.addEventListener('message', handleMessage, false);
+  document.addEventListener('visibilitychange', onVisibilityChange, false);
 })();
