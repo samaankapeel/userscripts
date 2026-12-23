@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         مشغل محاضرات مستر رضا الفاروق
 // @namespace    https://samaankapeel.github.io/userscripts/
-// @version      1.6.5
+// @version      1.6.6
 // @description  اختصارات كيبورد، وتسريع مؤقت بالضغط المطول على المسطرة أو كلك شمال، من غير أي حاجة ظاهرة على الصفحة، mrredaelfarouk.com
 // @author       samaankapeel
 // @match        *://*/*
@@ -12,6 +12,8 @@
 // ==/UserScript==
 
 /*
+  1.6.6 - Number keys 0-4 set 1x through 2x. The parent page routes the
+  shortcut to the cross-origin VdoCipher frame; no menu or indicator is drawn.
   1.6.5 - Holds from a paused state play at 2x, then return to paused on release.
   All holds restore the exact prior playback rate; a short Space press still
   toggles play/pause. Nothing is drawn or stored for this feature.
@@ -32,6 +34,7 @@
 
   var SITE = /(^|\.)mrredaelfarouk\.com$/i;
   var PLAYER_HOSTS = /(vdocipher|youtube|youtu\.be|vimeo|bunny|mediadelivery|mux\.com|cloudflarestream|jwplayer|wistia|dailymotion|streamtape)/i;
+  var VDOCIPHER_ORIGIN = 'https://player.vdocipher.com';
   var SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 
   // Runs on every site so it can reach a cross-origin player frame; it only
@@ -59,7 +62,7 @@
     }
   } catch (e) {}
 
-  var state = { video: null, frame: null, speedIdx: 1 };
+  var state = { video: null, frame: null, speedIdx: 1, pendingSpeed: null };
   window.__MRFE_KEY_STATE__ = state;
 
   function isTyping(el) {
@@ -67,6 +70,7 @@
     var tag = (el.tagName || '').toUpperCase();
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
     if (el.isContentEditable) return true;
+    try { if ((el.getAttribute('role') || '').toLowerCase() === 'searchbox') return true; } catch (e) {}
     var root = el.getRootNode && el.getRootNode();
     if (root && root.host && root.host.isContentEditable) return true;
     return false;
@@ -163,6 +167,22 @@
     }
     return bestA > 40000 ? best : null;
   }
+  function vdoCipherFrame() {
+    var best = null, bestA = 0;
+    var fr = framesIn(document);
+    for (var i = 0; i < fr.length; i++) {
+      var f = fr[i];
+      var origin = '';
+      try { origin = new URL(f.src, location.href).origin; } catch (e) {}
+      if (origin !== VDOCIPHER_ORIGIN) continue;
+      var a = areaOf(f);
+      if (a > bestA) { bestA = a; best = f; }
+    }
+    return best;
+  }
+  function inVdoCipherFrame() {
+    try { return location.origin === VDOCIPHER_ORIGIN; } catch (e) { return false; }
+  }
 
   /* ---------- fullscreen ---------- */
   function fsEl() {
@@ -226,6 +246,17 @@
   function onFsMessage(ev) {
     var d = ev && ev.data;
     if (!d || typeof d !== 'object') return;
+    if (d.mrfe === 'set-speed') {
+      if (window.top === window || ev.source !== window.parent || !/^https?:\/\/(?:www\.)?mrredaelfarouk\.com$/i.test(ev.origin || '')) return;
+      var speedIdx = SPEEDS.indexOf(Number(d.rate));
+      if (speedIdx < 0) return;
+      state.speedIdx = speedIdx;
+      if (state.video) {
+        try { state.video.playbackRate = SPEEDS[speedIdx]; } catch (e) {}
+        state.pendingSpeed = null;
+      } else state.pendingSpeed = SPEEDS[speedIdx];
+      return;
+    }
     if (d.mrfe === 'fs') {
       if (window.top !== window) return;
       if (fsEl()) { exitFs(); return; }
@@ -259,6 +290,36 @@
     var r = SPEEDS[state.speedIdx];
     if (state.video) state.video.playbackRate = r;
   }
+  function speedRateForDigit(e) {
+    if (e.shiftKey) return null;
+    var code = e.code || '';
+    var match = /^Digit([0-4])$/.exec(code);
+    if (match) return [1, 1.25, 1.5, 1.75, 2][Number(match[1])];
+    var key = e.key || '';
+    var digit = '01234'.indexOf(key);
+    if (digit >= 0 && (code === '' || /^Numpad[0-4]$/.test(code))) return [1, 1.25, 1.5, 1.75, 2][digit];
+    var arabicDigit = '٠١٢٣٤'.indexOf(key);
+    if (arabicDigit >= 0 && code === '') return [1, 1.25, 1.5, 1.75, 2][arabicDigit];
+    return null;
+  }
+  function setSpeed(rate) {
+    var idx = SPEEDS.indexOf(Number(rate));
+    if (idx < 0) return false;
+    state.speedIdx = idx;
+    if (state.video) {
+      try { state.video.playbackRate = SPEEDS[idx]; return true; } catch (e) { return false; }
+    }
+    if (inVdoCipherFrame()) {
+      state.pendingSpeed = SPEEDS[idx];
+      return true;
+    }
+    var frame = vdoCipherFrame();
+    if (!frame || !frame.contentWindow) return false;
+    try {
+      frame.contentWindow.postMessage({ mrfe: 'set-speed', rate: SPEEDS[idx] }, VDOCIPHER_ORIGIN);
+      return true;
+    } catch (e) { return false; }
+  }
 
   /* ---------- keyboard shortcuts ---------- */
   // The physical key comes first: event.code is the same on every keyboard
@@ -273,8 +334,10 @@
     var k = e.key || '';
     var shift = e.shiftKey;
     var handled = true;
+    var speedRate = speedRateForDigit(e);
 
-    if (code === 'Space' || k === ' ' || k === 'Spacebar') {
+    if (speedRate !== null && (state.video || vdoCipherFrame() || inVdoCipherFrame())) setSpeed(speedRate);
+    else if (code === 'Space' || k === ' ' || k === 'Spacebar') {
       var holdKeyDown = window.__MRFE_HOLD_SPACE_KEYDOWN__;
       if (typeof holdKeyDown === 'function') holdKeyDown(); else togglePlay();
     }
@@ -305,6 +368,10 @@
     try { r = resolve(); } catch (e) { r = null; }
     state.video = r ? r.video : null;
     if (state.video) {
+      if (state.pendingSpeed !== null) {
+        try { state.video.playbackRate = state.pendingSpeed; } catch (e) {}
+        state.pendingSpeed = null;
+      }
       var idx = SPEEDS.indexOf(Number(state.video.playbackRate) || 1);
       if (idx >= 0 && !state.speedTouched) state.speedIdx = idx;
     }
